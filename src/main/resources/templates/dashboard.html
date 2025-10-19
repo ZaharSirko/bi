@@ -1,0 +1,614 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head>
+    <title>BI Dashboard</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/luxon@3.3.0/build/global/luxon.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-luxon@1.3.1/dist/chartjs-adapter-luxon.min.js"></script>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+    <style>
+        .status-completed { color: var(--success-color); }
+        .status-pending { color: var(--warning-color); }
+        .status-cancelled { color: var(--danger-color); }
+
+        .table-hover tbody tr:hover {
+            background-color: rgba(52, 152, 219, 0.05);
+        }
+        th.sortable { cursor: pointer; user-select: none; }
+        th.sortable .sort-indicator { font-size: 0.8em; opacity: 0.6; margin-left: 4px; }
+    </style>
+</head>
+<body>
+<nav class="navbar navbar-expand-lg navbar-dark">
+    <div class="container-fluid">
+        <a class="navbar-brand" href="#">
+            <i class="fas fa-chart-line me-2"></i>
+            Business Intelligence Dashboard
+        </a>
+        <div class="navbar-nav ms-auto">
+                <span class="navbar-text">
+                    <i class="fas fa-clock me-1"></i>
+                    <span id="current-time"></span>
+                </span>
+        </div>
+    </div>
+</nav>
+
+<div class="container-fluid mt-4">
+    <div class="dashboard-header">
+        <div class="row align-items-center">
+            <div class="col-md-6">
+                <h1 class="h3 mb-2">Sales Analytics Dashboard</h1>
+                <p class="text-muted">Real-time business intelligence and performance metrics</p>
+            </div>
+            <div class="col-md-6 text-end">
+                <button class="btn refresh-btn" onclick="refreshData()">
+                    <i class="fas fa-sync-alt me-2"></i>Refresh Data
+                </button>
+                <div class="btn-group ms-2">
+                    <select class="form-select" id="year-select" onchange="updateCharts()">
+                        <option value="2025">2025</option>
+                        <option value="2024">2024</option>
+                    </select>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="loading-spinner" id="loading-spinner">
+        <div class="spinner-border text-primary" role="status">
+            <span class="visually-hidden">Loading...</span>
+        </div>
+        <p class="mt-2">Loading data...</p>
+    </div>
+
+    <div class="row" id="kpi-cards">
+        <div class="col-md-3">
+            <div class="kpi-card">
+                <div class="kpi-title">Total Revenue</div>
+                <div class="kpi-value" th:text="${'$' + #numbers.formatDecimal(kpi.totalRevenue, 1, 2)}">$0.00</div>
+                <div th:if="${kpi.growthRate > 0}" class="growth-positive">
+                    <i class="fas fa-arrow-up"></i>
+                    <span th:text="${#numbers.formatDecimal(kpi.growthRate, 1, 2) + '%'}">0%</span>
+                    vs previous month
+                </div>
+                <div th:if="${kpi.growthRate <= 0}" class="growth-negative">
+                    <i class="fas fa-arrow-down"></i>
+                    <span th:text="${#numbers.formatDecimal(kpi.growthRate, 1, 2) + '%'}">0%</span>
+                    vs previous month
+                </div>
+            </div>
+        </div>
+        <div class="col-md-3">
+            <div class="kpi-card success">
+                <div class="kpi-title">Total Transactions</div>
+                <div class="kpi-value" th:text="${kpi.totalTransactions}">0</div>
+                <div class="text-muted">
+                    <i class="fas fa-shopping-cart me-1"></i>
+                    All-time sales
+                </div>
+            </div>
+        </div>
+        <div class="col-md-3">
+            <div class="kpi-card warning">
+                <div class="kpi-title">Top Product</div>
+                <div class="kpi-value" th:text="${salesStatistics.topProduct ?: 'N/A'}">N/A</div>
+                <div class="text-muted">
+                    <i class="fas fa-star me-1"></i>
+                    Best performing
+                </div>
+            </div>
+        </div>
+        <div class="col-md-3">
+            <div class="kpi-card danger">
+                <div class="kpi-title">Top Region</div>
+                <div class="kpi-value" th:text="${salesStatistics.topRegion ?: 'N/A'}">N/A</div>
+                <div class="text-muted">
+                    <i class="fas fa-map-marker-alt me-1"></i>
+                    Highest revenue
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="row">
+        <div class="col-md-8">
+            <div class="chart-container">
+                <h5>Monthly Revenue Trend</h5>
+                <canvas id="monthlyTrendChart" height="300"></canvas>
+            </div>
+        </div>
+        <div class="col-md-4">
+            <div class="chart-container">
+                <h5 class="mb-0">Revenue by Region</h5>
+                <canvas id="regionChart" height="300"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <div class="row">
+        <div class="col-md-6">
+            <div class="chart-container">
+                <h5 class="mb-0">Product Performance</h5>
+                <canvas id="productChart" height="250"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <div class="row">
+        <div class="col-12">
+            <div class="chart-container">
+                <div class="d-flex justify-content-between align-items-center mb-3">
+                    <h5 class="mb-0">Recent Sales Data</h5>
+                    <div>
+                        <select class="form-select form-select-sm" id="rows-count" onchange="updateSalesTable()" style="width: auto; display: inline-block;">
+                            <option value="5">5 rows</option>
+                            <option value="10" selected>10 rows</option>
+                            <option value="25">25 rows</option>
+                            <option value="50">50 rows</option>
+                            <option value="100">100 rows</option>
+                        </select>
+                        <button class="btn btn-sm btn-outline-primary ms-2" onclick="exportToCSV()">
+                            <i class="fas fa-download me-1"></i>Export
+                        </button>
+                    </div>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-hover">
+                        <thead class="table-light">
+                        <tr>
+                            <th class="sortable" data-sort-key="id">ID <span class="sort-indicator"></span></th>
+                            <th class="sortable" data-sort-key="product">Product <span class="sort-indicator"></span></th>
+                            <th class="sortable" data-sort-key="region">Region <span class="sort-indicator"></span></th>
+                            <th class="sortable" data-sort-key="amount">Amount <span class="sort-indicator"></span></th>
+                            <th class="sortable" data-sort-key="quantity">Quantity <span class="sort-indicator"></span></th>
+                            <th class="sortable" data-sort-key="saleDate">Date <span class="sort-indicator"></span></th>
+                            <th>Status</th>
+                        </tr>
+                        </thead>
+                        <tbody id="sales-table-body">
+                        <tr th:each="sale : ${recentSales}">
+                            <td th:text="${sale.id}">1</td>
+                            <td th:text="${sale.product}">Product A</td>
+                            <td th:text="${sale.region}">North</td>
+                            <td th:text="${'$' + #numbers.formatDecimal(sale.amount, 1, 2)}">$100.00</td>
+                            <td th:text="${sale.quantity}">5</td>
+                            <td th:text="${#temporals.format(sale.saleDate, 'yyyy-MM-dd')}">2024-01-15</td>
+                            <td>
+                                        <span th:class="${(sale.amount > 1000 ? 'badge bg-success' : 'badge bg-warning') + ' stat-badge'}">
+                                            <span th:text="${sale.amount > 1000 ? 'Large' : 'Standard'}">Standard</span>
+                                        </span>
+                            </td>
+                        </tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div class="text-muted text-end mt-2">
+                    Showing <span id="rows-count-display">5</span> most recent sales
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    function updateTime() {
+        const now = new Date();
+        document.getElementById('current-time').textContent =
+            now.toLocaleDateString() + ' ' + now.toLocaleTimeString();
+    }
+    setInterval(updateTime, 1000);
+    updateTime();
+
+    const chartColors = {
+        primary: '#3498db',
+        success: '#27ae60',
+        warning: '#f39c12',
+        danger: '#e74c3c',
+        info: '#9b59b6',
+        secondary: '#95a5a6'
+    };
+
+    const regionPieLabelPlugin = {
+        id: 'regionPieLabelPlugin',
+        afterDatasetsDraw(chart, args, pluginOptions) {
+            if (!chart || chart.canvas?.id !== 'regionChart') return;
+            const ctx = chart.ctx;
+            const dataset = chart.data?.datasets?.[0];
+            if (!dataset) return;
+            const meta = chart.getDatasetMeta(0);
+            meta.data.forEach((arc, i) => {
+                const val = Number(dataset.data[i] || 0);
+                if (!val) return;
+                const circumference = arc.circumference || arc._model?.circumference || 0;
+                if (circumference < (Math.PI / 180) * 8) return; // skip tiny slices (<8 degrees)
+                const pos = typeof arc.getCenterPoint === 'function' ? arc.getCenterPoint() : arc.tooltipPosition();
+                const text = '$' + val.toLocaleString();
+                ctx.save();
+                ctx.font = '12px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+
+                ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+                ctx.lineWidth = 3;
+                ctx.strokeText(text, pos.x, pos.y);
+                ctx.fillStyle = '#111';
+                ctx.fillText(text, pos.x, pos.y);
+                ctx.restore();
+            });
+        }
+    };
+    if (typeof Chart !== 'undefined') { Chart.register(regionPieLabelPlugin); }
+
+    let monthlyTrendChart, regionChart, productChart;
+    let currentSalesData = [];
+    let currentSort = { key: 'id', dir: 'desc' };
+
+    function getPalette(n) {
+        const base = [
+            '#3498db','#27ae60','#f39c12','#e74c3c','#9b59b6',
+            '#16a085','#8e44ad','#2ecc71','#e67e22','#e84393',
+            '#1abc9c','#2c3e50','#d35400','#c0392b','#7f8c8d'
+        ];
+        if (n <= base.length) return base.slice(0, n);
+        const colors = [];
+        for (let i = 0; i < n; i++) {
+            const hue = Math.round((360 / n) * i);
+            colors.push(`hsl(${hue} 70% 55%)`);
+        }
+        return colors;
+    }
+
+    function createChartInstance(ctx, type, labels = [], data = [], datasetLabel = '') {
+        const isPieLike = ['pie','doughnut','polarArea'].includes(type);
+        const palette = getPalette(Math.max(data.length, 6));
+        const commonOptions = {
+            responsive: true,
+            plugins: {
+                legend: { position: 'top' },
+                tooltip: {
+                    callbacks: {
+                        label: function(context) {
+                            const label = context.label ? context.label + ': ' : '';
+                            const parsed = context.parsed;
+                            let valNum;
+                            if (typeof parsed === 'number' && isFinite(parsed)) {
+                                valNum = parsed;
+                            } else if (parsed && typeof parsed === 'object') {
+                                if (typeof parsed.y === 'number' && isFinite(parsed.y)) {
+                                    valNum = parsed.y;
+                                } else if (typeof parsed.r === 'number' && isFinite(parsed.r)) {
+                                    valNum = parsed.r;
+                                }
+                            }
+                            if (valNum == null) {
+                                const raw = context.raw;
+                                valNum = (typeof raw === 'number') ? raw : Number(raw);
+                            }
+                            if (!isFinite(valNum)) valNum = 0;
+                            return label + '$' + Number(valNum).toLocaleString();
+                        }
+                    }
+                }
+            },
+            scales: isPieLike ? {} : {
+                y: {
+                    beginAtZero: true,
+                    ticks: {
+                        callback: function(value){ return '$' + value.toLocaleString(); }
+                    }
+                }
+            }
+        };
+        const dataset = {
+            label: datasetLabel || 'Value',
+            data: data,
+            borderWidth: 2,
+        };
+        if (isPieLike) {
+            dataset.backgroundColor = data.map((_, i) => palette[i % palette.length]);
+            dataset.borderColor = '#ffffff';
+            dataset.borderWidth = 2;
+        } else if (type === 'line' || type === 'radar') {
+            dataset.borderColor = chartColors.primary;
+            dataset.backgroundColor = 'rgba(52, 152, 219, 0.2)';
+            if (type === 'line') dataset.fill = true;
+        } else { // bar
+            dataset.backgroundColor = 'rgba(52, 152, 219, 0.5)';
+            dataset.borderColor = chartColors.primary;
+        }
+        return new Chart(ctx, {
+            type: type,
+            data: { labels: labels, datasets: [dataset] },
+            options: commonOptions
+        });
+    }
+
+
+    function initializeCharts() {
+        const monthlyCtx = document.getElementById('monthlyTrendChart').getContext('2d');
+        monthlyTrendChart = new Chart(monthlyCtx, {
+            type: 'line',
+            data: {
+                labels: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'],
+                datasets: [{
+                    label: 'Monthly Revenue',
+                    data: [],
+                    borderColor: chartColors.primary,
+                    backgroundColor: 'rgba(52, 152, 219, 0.1)',
+                    borderWidth: 3,
+                    fill: true,
+                    tension: 0.25
+                }]
+            },
+            options: {
+                responsive: true,
+                animation: false,
+                spanGaps: true,
+                elements: { point: { radius: 2, hoverRadius: 4, hitRadius: 8 } },
+                plugins: {
+                    legend: {
+                        position: 'top',
+                    },
+                    tooltip: {
+                        mode: 'index',
+                        intersect: false,
+                        callbacks: {
+                            label: function(context) {
+                                return 'Revenue: $' + context.parsed.y.toLocaleString();
+                            }
+                        }
+                    }
+                },
+                scales: {
+                    y: {
+                        beginAtZero: true,
+                        ticks: {
+                            callback: function(value) {
+                                return '$' + value.toLocaleString();
+                            }
+                        }
+                    }
+                }
+            }
+            });
+
+            const regionCtx = document.getElementById('regionChart').getContext('2d');
+            regionChart = createChartInstance(regionCtx, 'pie', [], [], 'Revenue by Region');
+
+            const productCtx = document.getElementById('productChart').getContext('2d');
+            productChart = createChartInstance(productCtx, 'radar', [], [], 'Revenue by Product');
+        }
+
+    async function updateCharts() {
+        showLoading(true);
+
+        try {
+            const year = document.getElementById('year-select').value;
+
+
+            const [kpiData, regionData, productData, trendData] = await Promise.all([
+                fetch('/api/bi/kpi').then(r => r.json()),
+                fetch(`/api/bi/revenue/region?year=${year}`).then(r => r.json()),
+                fetch(`/api/bi/revenue/product?year=${year}`).then(r => r.json()),
+                fetch(`/api/bi/trend/monthly?year=${year}`).then(r => r.json())
+            ]);
+
+            updateKPICards(kpiData);
+
+            updateChartData(regionData, productData, trendData);
+
+            await updateSalesTable();
+
+        } catch (error) {
+            console.error('Error updating charts:', error);
+        } finally {
+            showLoading(false);
+        }
+    }
+
+
+    async function updateSalesTable() {
+        try {
+            const rowsCount = document.getElementById('rows-count').value;
+            const response = await fetch(`/api/bi/sales/recent?limit=${rowsCount}`);
+            currentSalesData = await response.json();
+
+            renderSalesTable();
+            document.getElementById('rows-count-display').textContent = rowsCount;
+            updateSortIndicators();
+
+        } catch (error) {
+            console.error('Error updating sales table:', error);
+            document.getElementById('sales-table-body').innerHTML = `
+                    <tr>
+                        <td colspan="7" class="text-center text-muted">
+                            <i class="fas fa-exclamation-triangle me-2"></i>
+                            Error loading data
+                        </td>
+                    </tr>
+                `;
+        }
+    }
+
+    function renderSalesTable() {
+        const tbody = document.getElementById('sales-table-body');
+        if (!Array.isArray(currentSalesData)) { tbody.innerHTML = ''; return; }
+
+        const data = [...currentSalesData];
+        const comparator = getComparator(currentSort);
+        data.sort(comparator);
+
+        tbody.innerHTML = data.map(sale => `
+                <tr>
+                    <td>${sale.id}</td>
+                    <td>${sale.product}</td>
+                    <td>${sale.region}</td>
+                    <td>$${Number(sale.amount).toFixed(2)}</td>
+                    <td>${sale.quantity}</td>
+                    <td>${new Date(sale.saleDate).toLocaleDateString()}</td>
+                    <td>
+                        <span class="badge ${sale.amount > 1000 ? 'bg-success' : 'bg-warning'} stat-badge">
+                            ${sale.amount > 1000 ? 'Large' : 'Standard'}
+                        </span>
+                    </td>
+                </tr>
+            `).join('');
+    }
+
+    function getComparator(sort) {
+        const key = sort?.key || 'id';
+        const dir = sort?.dir === 'asc' ? 1 : -1;
+        return function(a, b) {
+            const va = getValue(a, key);
+            const vb = getValue(b, key);
+            let cmp = compareValues(va, vb);
+            if (cmp === 0) {
+                cmp = compareValues(getValue(a, 'product'), getValue(b, 'product'));
+                if (cmp === 0) {
+                    cmp = compareValues(getValue(a, 'id'), getValue(b, 'id'));
+                }
+            }
+            return cmp * dir;
+        };
+        function getValue(obj, k) {
+            if (k === 'amount' || k === 'quantity' || k === 'id') return Number(obj[k]);
+            if (k === 'saleDate' || k === 'date') return new Date(obj['saleDate']).getTime();
+            return (obj[k] ?? '').toString();
+        }
+        function compareValues(a, b) {
+            if (typeof a === 'number' && typeof b === 'number') return a - b;
+            return a.localeCompare ? a.localeCompare(b) : String(a).localeCompare(String(b));
+        }
+    }
+
+    function initTableSorting() {
+        const headers = document.querySelectorAll('thead th.sortable');
+        headers.forEach(th => {
+            th.addEventListener('click', () => {
+                const key = th.getAttribute('data-sort-key');
+                if (currentSort.key === key) {
+                    currentSort.dir = currentSort.dir === 'asc' ? 'desc' : 'asc';
+                } else {
+                    currentSort.key = key;
+                    currentSort.dir = (key === 'product' || key === 'region') ? 'asc' : 'desc';
+                }
+                updateSortIndicators();
+                renderSalesTable();
+            });
+        });
+        updateSortIndicators();
+    }
+
+    function updateSortIndicators() {
+        const headers = document.querySelectorAll('thead th.sortable');
+        headers.forEach(th => {
+            const key = th.getAttribute('data-sort-key');
+            const span = th.querySelector('.sort-indicator');
+            if (!span) return;
+            if (currentSort.key === key) {
+                span.textContent = currentSort.dir === 'asc' ? '▲' : '▼';
+            } else {
+                span.textContent = '';
+            }
+        });
+    }
+
+    function updateKPICards(kpiData) {
+        const kpiCards = document.getElementById('kpi-cards');
+    }
+
+    function updateChartData(regionData, productData, trendData) {
+        if (regionChart && regionData) {
+            const labels = Object.keys(regionData);
+            const values = Object.values(regionData);
+            regionChart.data.labels = labels;
+            regionChart.data.datasets[0].data = values;
+            const type = regionChart.config.type;
+            if (['pie','doughnut','polarArea'].includes(type)) {
+                regionChart.data.datasets[0].backgroundColor = getPalette(labels.length);
+            }
+            regionChart.update();
+        }
+
+        if (productChart && productData) {
+            const labels = Object.keys(productData);
+            const values = Object.values(productData);
+            productChart.data.labels = labels;
+            productChart.data.datasets[0].data = values;
+            const type = productChart.config.type;
+            if (['pie','doughnut','polarArea'].includes(type)) {
+                productChart.data.datasets[0].backgroundColor = getPalette(labels.length);
+            }
+            productChart.update();
+        }
+
+        if (monthlyTrendChart && trendData) {
+            const monthlyValues = Object.values(trendData);
+            monthlyTrendChart.data.datasets[0].data = monthlyValues;
+            monthlyTrendChart.update();
+        }
+    }
+
+    function refreshData() {
+        updateCharts();
+
+        const refreshBtn = document.querySelector('.refresh-btn');
+        const originalHtml = refreshBtn.innerHTML;
+        refreshBtn.innerHTML = '<i class="fas fa-spinner fa-spin me-2"></i>Refreshing...';
+        refreshBtn.disabled = true;
+
+        setTimeout(() => {
+            refreshBtn.innerHTML = originalHtml;
+            refreshBtn.disabled = false;
+        }, 2000);
+    }
+
+    function showLoading(show) {
+        document.getElementById('loading-spinner').style.display = show ? 'block' : 'none';
+        document.getElementById('kpi-cards').style.opacity = show ? '0.5' : '1';
+    }
+
+    async function exportToCSV() {
+        try {
+            const response = await fetch('/api/bi/sales/recent?limit=1000');
+            const salesData = await response.json();
+
+            const headers = ['ID', 'Product', 'Region', 'Amount', 'Quantity', 'Date'];
+            const csvContent = [
+                headers.join(','),
+                ...salesData.map(sale => [
+                    sale.id,
+                    `"${sale.product}"`,
+                    `"${sale.region}"`,
+                    sale.amount,
+                    sale.quantity,
+                    sale.saleDate
+                ].join(','))
+            ].join('\n');
+
+            const blob = new Blob([csvContent], { type: 'text/csv' });
+            const url = window.URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `sales-data-${new Date().toISOString().split('T')[0]}.csv`;
+            a.click();
+            window.URL.revokeObjectURL(url);
+
+        } catch (error) {
+            console.error('Error exporting CSV:', error);
+            alert('Error exporting data');
+        }
+    }
+
+    document.addEventListener('DOMContentLoaded', function() {
+        initializeCharts();
+        setTimeout(updateCharts, 200);
+        initTableSorting();
+    });
+
+    setInterval(updateCharts, 300000);
+</script>
+</body>
+</html>
